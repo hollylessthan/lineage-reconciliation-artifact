@@ -1,0 +1,53 @@
+name: Native OpenMetadata comparison
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: openmetadata-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  openmetadata-pilot:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    env:
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install pinned native client and compiler
+        run: pip install -r requirements.openmetadata.txt
+      - name: Start disposable native server
+        run: |
+          mkdir -p results
+          sudo sysctl -w vm.max_map_count=262144
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml config > results/compose.resolved.yml
+          df -h > results/disk-before.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml up -d --wait --wait-timeout 600 openmetadata-server
+          curl --fail --retry 10 --retry-delay 3 http://127.0.0.1:8585/api/v1/system/version > results/server-version.json
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml images --format json > results/images.json
+      - name: Run native dbt trace comparison
+        run: python scripts/openmetadata_pilot.py --output results/openmetadata --server http://127.0.0.1:8585
+      - name: Audit native trace evidence
+        run: python scripts/audit_followup.py openmetadata results/openmetadata
+      - name: Record dependency resolution and diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          df -h > results/disk-after.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml ps -a > results/services.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml logs --no-color > results/server.log 2>&1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: native-openmetadata-pilot
+          path: results/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Stop disposable server
+        if: always()
+        run: docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml down -v

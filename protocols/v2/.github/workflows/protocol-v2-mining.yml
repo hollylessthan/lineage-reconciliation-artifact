@@ -1,0 +1,75 @@
+# E9: parse recovery for the zero-dependency transitions dbt could not parse offline, and an
+# optional timestamped re-mining with full-denominator deduplication. Manual dispatch only.
+name: Protocol v2 mining
+on:
+  workflow_dispatch:
+    inputs:
+      development:
+        description: Development run (skips the protocol v2 freeze check; never reported)
+        type: boolean
+        default: false
+      remine:
+        description: Also re-run the corpus search and scan (timestamped candidate manifest)
+        type: boolean
+        default: false
+      limit:
+        default: '250'
+        required: true
+permissions:
+  contents: read
+jobs:
+  parse-recovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Install pinned dbt parsers (no warehouse connections are made)
+        run: python -m pip install 'dbt-core>=1.10.6,<1.11' 'dbt-duckdb>=1.10,<1.11' 'dbt-bigquery>=1.10,<1.11' 'dbt-snowflake>=1.10,<1.11' 'dbt-databricks>=1.10,<1.11' 'dbt-postgres>=1.9,<1.11'
+      - name: Re-derive the compile report from the frozen mining evidence
+        run: |
+          mkdir -p results
+          cd scripts && python compile_check_zero_deps.py --mining ../evidence/probes/dbt-history-mining-2026-11-01.json \
+            --clones /tmp/zero-clones --output ../results/zero-dep-compile-check.json
+      - name: Recover parse failures
+        run: |
+          cd scripts && python protocol_v2_parse_recovery.py --report ../results/zero-dep-compile-check.json \
+            --clones /tmp/zero-clones --output ../results/parse-recovery.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e9-parse-recovery
+          path: results/
+          retention-days: 90
+
+  remine:
+    if: inputs.remine
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    env:
+      GH_TOKEN: ${{ github.token }}
+      LIMIT: ${{ inputs.limit }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - name: Search, archive candidates, scan histories
+        run: |
+          mkdir -p results
+          cd scripts && python mine_dbt_history.py --limit "$LIMIT" --candidate-manifest ../results/candidates.json \
+            --workdir /tmp/mining --output ../results/dbt-history-mining.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e9-remine
+          path: results/
+          retention-days: 90

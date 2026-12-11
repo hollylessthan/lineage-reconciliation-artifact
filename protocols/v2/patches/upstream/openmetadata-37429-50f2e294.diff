@@ -1,0 +1,128 @@
+diff --git a/ingestion/src/metadata/ingestion/models/ometa_lineage.py b/ingestion/src/metadata/ingestion/models/ometa_lineage.py
+index 3e1aff5d..be049258 100644
+--- a/ingestion/src/metadata/ingestion/models/ometa_lineage.py
++++ b/ingestion/src/metadata/ingestion/models/ometa_lineage.py
+@@ -19,6 +19,8 @@ from pydantic import BaseModel
+ from metadata.generated.schema.api.lineage.addLineage import AddLineageRequest
+ from metadata.generated.schema.type.basic import Uuid
+ from metadata.generated.schema.type.entityLineage import LineageDetails
++from metadata.generated.schema.type.entityLineage import Source as LineageSource
++from metadata.generated.schema.type.entityReference import EntityReference
+ 
+ T = TypeVar("T", bound=BaseModel)
+ 
+@@ -43,3 +45,13 @@ class OMetaLineageRequest(BaseModel):
+     lineage_request: LineageRequest
+     entity_fqn: str | None = None
+     entity: type[T] | None = None
++
++
++class OMetaDeleteLineageBySource(BaseModel):
++    """
++    Drops the upstream lineage one source drew into an entity. An override otherwise only clears old
++    edges while writing a new one, so an entity whose source now declares no upstream keeps them all.
++    """
++
++    entity: EntityReference
++    source: LineageSource
+diff --git a/ingestion/src/metadata/ingestion/sink/metadata_rest.py b/ingestion/src/metadata/ingestion/sink/metadata_rest.py
+index 05014322..3187bc39 100644
+--- a/ingestion/src/metadata/ingestion/sink/metadata_rest.py
++++ b/ingestion/src/metadata/ingestion/sink/metadata_rest.py
+@@ -100,6 +100,7 @@ from metadata.ingestion.models.delete_entity import DeleteEntity
+ from metadata.ingestion.models.life_cycle import OMetaLifeCycleData
+ from metadata.ingestion.models.ometa_classification import OMetaTagAndClassification
+ from metadata.ingestion.models.ometa_lineage import (
++    OMetaDeleteLineageBySource,
+     OMetaFQNLineageRequest,
+     OMetaLineageRequest,
+ )
+@@ -616,6 +617,12 @@ class MetadataRestSink(Sink):  # pylint: disable=too-many-public-methods
+             "has neither id nor fullyQualifiedName"
+         )
+ 
++    @_run_dispatch.register
++    def delete_lineage_by_source(self, record: OMetaDeleteLineageBySource) -> Either[str]:
++        self._delete_lineage_by_source_reference(record.entity, record.source.value)
++        # Nothing was ingested, so nothing is counted as scanned.
++        return Either(right=None)  # pyright: ignore[reportCallIssue]
++
+     @_run_dispatch.register
+     def write_override_lineage(self, add_lineage: OMetaLineageRequest) -> Either[str]:
+         """
+diff --git a/ingestion/src/metadata/ingestion/source/database/database_service.py b/ingestion/src/metadata/ingestion/source/database/database_service.py
+index 7c05e5f5..aefe188a 100644
+--- a/ingestion/src/metadata/ingestion/source/database/database_service.py
++++ b/ingestion/src/metadata/ingestion/source/database/database_service.py
+@@ -90,6 +90,9 @@ class DataModelLink(BaseModel):
+     table_entity: Table
+     datamodel: DataModel
+     upstream_table_ids: dict[str, UUID] = Field(default_factory=dict)
++    # The manifest itself lists no parents. An empty upstream alone cannot tell this apart from
++    # parents that were filtered out or are not in OpenMetadata yet, whose lineage must survive.
++    declared_no_upstream: bool = False
+ 
+ 
+ class DatabaseServiceTopology(ServiceTopology):
+diff --git a/ingestion/src/metadata/ingestion/source/database/dbt/dbt_service.py b/ingestion/src/metadata/ingestion/source/database/dbt/dbt_service.py
+index 09b8cada..582ab8ad 100644
+--- a/ingestion/src/metadata/ingestion/source/database/dbt/dbt_service.py
++++ b/ingestion/src/metadata/ingestion/source/database/dbt/dbt_service.py
+@@ -105,6 +105,8 @@ class DbtServiceTopology(ServiceTopology):
+     process_dbt_entities: Annotated[TopologyNode, Field(description="Process dbt entities")] = TopologyNode(
+         producer="get_data_model",
+         stages=[
++            # Must stay ahead of create_dbt_query_lineage, or its override delete would remove the
++            # compiled-SQL edges. ADR:2026-11-09-dbt-override-lineage-deletes-when-the-manifest-declares-no-parent
+             NodeStage(
+                 type_=AddLineageRequest,
+                 processor="create_dbt_lineage",
+diff --git a/ingestion/src/metadata/ingestion/source/database/dbt/metadata.py b/ingestion/src/metadata/ingestion/source/database/dbt/metadata.py
+index 94114200..12ace00a 100644
+--- a/ingestion/src/metadata/ingestion/source/database/dbt/metadata.py
++++ b/ingestion/src/metadata/ingestion/source/database/dbt/metadata.py
+@@ -87,7 +87,11 @@ from metadata.ingestion.api.models import Either
+ from metadata.ingestion.lineage.models import ConnectionTypeDialectMapper
+ from metadata.ingestion.lineage.sql_lineage import get_column_fqn, get_lineage_by_query
+ from metadata.ingestion.models.ometa_classification import OMetaTagAndClassification
+-from metadata.ingestion.models.ometa_lineage import LineageRequest, OMetaLineageRequest
++from metadata.ingestion.models.ometa_lineage import (
++    LineageRequest,
++    OMetaDeleteLineageBySource,
++    OMetaLineageRequest,
++)
+ from metadata.ingestion.models.patch_request import PatchedEntity, PatchRequest
+ from metadata.ingestion.models.table_metadata import ColumnDescription
+ from metadata.ingestion.ometa.client import APIError
+@@ -1117,6 +1121,16 @@ class DbtSource(DbtServiceSource):
+                         data_model_link = DataModelLink(
+                             table_entity=table_entity,
+                             upstream_table_ids={node.fqn: node.table_id for node in upstream_nodes if node.table_id},
++                            # Sources and seeds never list parents, and dbt Mesh injects another
++                            # project's public models with no parents, so only this project's
++                            # models and snapshots qualify.
++                            # ADR:2026-11-09-dbt-override-lineage-deletes-when-the-manifest-declares-no-parent
++                            declared_no_upstream=resource_type in ("model", "snapshot")
++                            and (
++                                dbt_project_name is None
++                                or getattr(manifest_node, "package_name", None) == dbt_project_name
++                            )
++                            and not getattr(getattr(manifest_node, "depends_on", None), "nodes", None),
+                             datamodel=DataModel(
+                                 modelType=ModelType.DBT,
+                                 resourceType=resource_type,
+@@ -1481,6 +1495,14 @@ class DbtSource(DbtServiceSource):
+                 logger.debug(traceback.format_exc())
+                 logger.warning(f"Failed to parse the node {upstream_node} to capture lineage: {exc}")
+ 
++        if self.source_config.overrideLineage and data_model_link.declared_no_upstream:
++            yield Either(
++                right=OMetaDeleteLineageBySource(
++                    entity=EntityReference(id=to_entity.id, type="table"),
++                    source=LineageSource.DbtLineage,
++                )
++            )
++
+     def create_dbt_query_lineage(self, data_model_link: DataModelLink) -> Iterable[Either[LineageRequest]]:
+         """
+         Method to process DBT lineage from queries

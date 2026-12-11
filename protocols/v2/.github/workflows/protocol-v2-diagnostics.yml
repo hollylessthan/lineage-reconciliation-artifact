@@ -1,0 +1,118 @@
+# E12: reproduce and diagnose the two protocol-v1 exclusions (docs/protocol-v2-builds.md).
+# Manual dispatch only. Each job reruns the excluded path with full artifacts, then
+# scripts/protocol_v2_diagnose.py reports the failing stage. Exclusions stay in the denominator.
+name: Protocol v2 exclusion diagnostics
+on:
+  workflow_dispatch:
+    inputs:
+      development:
+        description: Development run (skips the protocol v2 freeze check; never reported)
+        type: boolean
+        default: false
+      reps:
+        default: '[1]'
+        required: true
+      upsert_poll_timeout:
+        description: Polling timeout for DataHub 1.5.0 UPSERT (protocol-v1 used 60 s)
+        default: '300'
+        required: true
+      mssql_image:
+        description: SQL Server image; pin a digest from the E5 lock for reported runs
+        default: mcr.microsoft.com/mssql/server:2022-latest
+        required: true
+      image_lock:
+        default: ''
+        required: false
+permissions:
+  contents: read
+jobs:
+  datahub-mssql-view:
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(inputs.reps) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      DO_NOT_TRACK: '1'
+      PW: Pilot_pass1
+      MSSQL_IMAGE: ${{ inputs.mssql_image }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.round2-datahub.txt
+      - name: Start SQL Server
+        run: |
+          mkdir -p results
+          docker run -d --name eng -p 11433:1433 -e ACCEPT_EULA=Y -e MSSQL_SA_PASSWORD=$PW "$MSSQL_IMAGE"
+          docker inspect eng --format '{{.Config.Image}} {{.Image}}' > results/engine-image.txt
+          docker image inspect "$(docker inspect eng --format '{{.Image}}')" --format '{{json .RepoDigests}}' > results/engine-digests.json
+      - uses: ./.github/actions/start-datahub
+        with:
+          version: v1.8.0
+          image-lock: ${{ inputs.image_lock }}
+      - name: Rerun excluded path
+        continue-on-error: true
+        run: python scripts/engines.py dh-view-mssql --server http://127.0.0.1:8080 --output results/dh-view-mssql
+      - name: Diagnose
+        if: always()
+        run: |
+          python scripts/protocol_v2_diagnose.py results/dh-view-mssql --output results/diagnosis.json
+          pip freeze > results/pip-freeze.txt
+          docker logs eng > results/engine.log 2>&1 || true
+          docker compose -f compose.datahub.yml --profile quickstart-backend logs --no-color datahub-gms-quickstart > results/server.log 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e12-datahub-mssql-view-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90
+
+  datahub-150-upsert:
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(inputs.reps) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      DO_NOT_TRACK: '1'
+      POLL_TIMEOUT: ${{ inputs.upsert_poll_timeout }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.old-datahub.txt
+      - uses: ./.github/actions/start-datahub
+        with:
+          version: v1.5.0
+          compose-file: compose.datahub-1.5.0.yml
+          image-lock: ${{ inputs.image_lock }}
+      - name: Rerun excluded path with the original and a longer polling timeout
+        continue-on-error: true
+        run: |
+          python scripts/metamorphic_native.py dh-ol --server http://127.0.0.1:8080 --output results/dh-ol-60 --poll-timeout 60 || true
+          python scripts/metamorphic_native.py dh-ol --server http://127.0.0.1:8080 --output results/dh-ol-long --poll-timeout "$POLL_TIMEOUT"
+      - name: Diagnose
+        if: always()
+        run: |
+          python scripts/protocol_v2_diagnose.py results/dh-ol-60 results/dh-ol-long --output results/diagnosis.json
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.datahub-1.5.0.yml --profile quickstart-backend logs --no-color datahub-gms-quickstart > results/server.log 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e12-datahub-150-upsert-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90

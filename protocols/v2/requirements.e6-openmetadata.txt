@@ -1,0 +1,6 @@
+# E6/E7: current OpenMetadata release; the "post" arm applies patches/upstream fixes on top.
+openmetadata-ingestion[dbt,postgres]==2.1.1.0
+dbt-core==1.12.6
+dbt-duckdb==1.9.6
+duckdb==2.0.0
+dbt-postgres==1.11.0

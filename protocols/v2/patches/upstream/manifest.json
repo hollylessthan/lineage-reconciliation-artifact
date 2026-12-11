@@ -1,0 +1,98 @@
+{
+  "openmetadata-37429-50f2e294.diff": {
+    "package": "openmetadata-ingestion",
+    "version": "2.1.1.0",
+    "strip": 3,
+    "source": {
+      "repository": "open-metadata/OpenMetadata",
+      "pull_request": 37429,
+      "commit": "50f2e294eea8afcc1b1325c0ddf9e1dacbeb2be0",
+      "status": "merged to main 2026-11-23; not in any release as of 2.1.1.0"
+    },
+    "diff_sha256": "fd69a5e90f03caacf3881e97c9761c05ff3181d121c4365ec51770c623f3ec17",
+    "files": {
+      "metadata/ingestion/models/ometa_lineage.py": {
+        "pristine_sha256": "2ff5d8dbf10d34537d3c2ae6d8e1fe761a16c92822ff047da718a3c8b7730f23",
+        "patched_sha256": "52753fdd9f718d4ff9656105fafacca0dc998878e6361e173218ea3a3e3ad40e"
+      },
+      "metadata/ingestion/sink/metadata_rest.py": {
+        "pristine_sha256": "06177c2afb235d3b874bb1e5eb2897802efb1d140e2dfb6254761cee6a00ab85",
+        "patched_sha256": "740aa197903d0e1009b0362ca9fd81e818a332a614ef0b8ae93e5301b9531dea"
+      },
+      "metadata/ingestion/source/database/database_service.py": {
+        "pristine_sha256": "81350a6d203fcf5ac326e6ee1486b09dacdb793e2a91a98634368833704cf91c",
+        "patched_sha256": "4a1cdcf12e2620c0dd77a59f9417d3c6c84dc4c76c261d18e8525e662f31e2a7"
+      },
+      "metadata/ingestion/source/database/dbt/dbt_service.py": {
+        "pristine_sha256": "d2cec89f0ee9f80633504268738762be0dd83d2ea6452d3c8f2f25f46dfc90dd",
+        "patched_sha256": "166d7ed65370b29bfe3105b98920d33399143b76f92aec1da92e51ee4dd8258a"
+      },
+      "metadata/ingestion/source/database/dbt/metadata.py": {
+        "pristine_sha256": "b519f2a06b47a87a6e690b497cbea4db231835aea8fab4e69388db68ce40dca9",
+        "patched_sha256": "4d25f0a94e64868970c7d8e8a16cc612ccc8d083ff62566efc90255e1d5f874d"
+      }
+    }
+  },
+  "openmetadata-37430-5c3512e6.diff": {
+    "package": "openmetadata-ingestion",
+    "version": "2.1.1.0",
+    "strip": 3,
+    "source": {
+      "repository": "open-metadata/OpenMetadata",
+      "pull_request": 37430,
+      "commit": "5c3512e6f2934b422474eaf4ec9d84722ac87a99",
+      "status": "merged to main 2026-11-24; not in any release as of 2.1.1.0"
+    },
+    "diff_sha256": "8a8818331ce1820b3b8a6213d010484dcd891a6195684a50da6006d95d7c69f0",
+    "files": {
+      "metadata/ingestion/lineage/parser.py": {
+        "pristine_sha256": "a8d93002e6e767df9b40d67570524ceeb4f4a5a9bc14aa2da3537a9765949079",
+        "patched_sha256": "a4cd6d291f4e658ed38d8b26c961b2e0c44cd32a9271d787d18177a6c0ec7e3d"
+      },
+      "metadata/ingestion/source/database/lineage_processors.py": {
+        "pristine_sha256": "1661860c8b0c54c6338eaeb162b21d1aad3eb5c788d2b2310090d0fa9155f3e1",
+        "patched_sha256": "4e660825447d2a471ecb1aa05e224ea12bc539bbc6ab5d8271c86be6bb841083"
+      },
+      "metadata/utils/db_utils.py": {
+        "pristine_sha256": "e606588453994eaf966ebb699b98e21e3ca21e17211444c5f623e150eff9589d",
+        "patched_sha256": "3d0afdd31c8b79f4ccdbab87fb92ef17dcd772dfd25ec205d9e7549c3585015d"
+      }
+    }
+  },
+  "datahub-21104-9fe55686.diff": {
+    "package": "acryl-datahub",
+    "version": "1.7.0.19",
+    "strip": 3,
+    "source": {
+      "repository": "datahub-project/datahub",
+      "pull_request": 21104,
+      "commit": "9fe556860f6b327ccd15c4040f3b80530dae6eb3",
+      "status": "open community proposal; diff vs base d01082e"
+    },
+    "diff_sha256": "ca9cd5a266eb474cdd9699b7c1c490be3fd018245f1b52a86e685ae256670e7c",
+    "files": {
+      "datahub/ingestion/source/dbt/dbt_common.py": {
+        "pristine_sha256": "6db07e4892377a1f5c4ec3e176a23aa13b2ad34353d2176974afc9dc66d9dc0c",
+        "patched_sha256": "3feb6aa4ded47f17e89a431c1d0dc65048d03d2cdea16095770fa798c9a4703f"
+      }
+    }
+  },
+  "datahub-21105-469dff82.diff": {
+    "package": "acryl-datahub",
+    "version": "1.7.0.19",
+    "strip": 3,
+    "source": {
+      "repository": "datahub-project/datahub",
+      "pull_request": 21105,
+      "commit": "469dff8286da197650261ab5c351fbc2500b16c0",
+      "status": "open community proposal; diff vs base d01082e"
+    },
+    "diff_sha256": "3f13909af41ce73da70a0d19427d0c406e75ab3a00369faf09b057e964fa33ea",
+    "files": {
+      "datahub/sql_parsing/sql_parsing_aggregator.py": {
+        "pristine_sha256": "101dc280d0cae95c28723b25c15730067beb0f36135d1e46996aba8e628003a7",
+        "patched_sha256": "790bb52d819d0e3d6b37c99d732c859d8af98ecffef1a6ec4e1e3f2c6453e80c"
+      }
+    }
+  }
+}

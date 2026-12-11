@@ -1,0 +1,171 @@
+# E8: run the protocol-v1 relations against connectors with one reviewed source mutation each
+# (patches/mutants/*.json), plus an unmutated baseline in every repetition. Manual dispatch only.
+# Each mutant x repetition is a fresh runner and a fresh catalog deployment.
+name: Protocol v2 mutation analysis
+on:
+  workflow_dispatch:
+    inputs:
+      development:
+        description: Development run (skips the protocol v2 freeze check; never reported)
+        type: boolean
+        default: false
+      mutants:
+        description: 'JSON list of mutant IDs (patches/mutants/<id>.json), or "all"'
+        default: all
+        required: true
+      reps:
+        description: JSON list of repetition labels
+        default: '[1,2,3]'
+        required: true
+      image_lock:
+        default: ''
+        required: false
+permissions:
+  contents: read
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      datahub: ${{ steps.plan.outputs.datahub }}
+      openmetadata: ${{ steps.plan.outputs.openmetadata }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - id: plan
+        env:
+          MUTANTS: ${{ inputs.mutants }}
+          REPS: ${{ inputs.reps }}
+        run: python3 scripts/protocol_v2_mutation_plan.py "$MUTANTS" "$REPS" >> "$GITHUB_OUTPUT"
+
+  datahub:
+    needs: plan
+    if: needs.plan.outputs.datahub != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.datahub) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+      MUTANT: ${{ matrix.mutant }}
+      PATHS: ${{ matrix.paths }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.refresh-datahub.txt
+      - name: Apply mutant
+        run: |
+          mkdir -p results
+          echo "$MUTANT" > results/mutant.txt
+          if [ "$MUTANT" != baseline ]; then
+            python scripts/protocol_v2_mutation.py --spec "patches/mutants/$MUTANT.json" --receipt results/mutation-receipt.json
+          fi
+      - uses: ./.github/actions/start-datahub
+        with:
+          version: v1.8.0
+          image-lock: ${{ inputs.image_lock }}
+      - name: Run paths
+        run: |
+          status=0
+          for path in $PATHS; do
+            if [ "$MUTANT" != baseline ]; then python scripts/protocol_v2_mutation.py --verify --receipt results/mutation-receipt.json; fi
+            python scripts/metamorphic_native.py "$path" --server http://127.0.0.1:8080 --output "results/$path" || status=1
+          done
+          exit $status
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.datahub.yml --profile quickstart-backend logs --no-color > results/server.log 2>&1 || true
+          find results -path '*projects*' -name 'target' -type d -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e8-datahub-${{ matrix.mutant }}-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90
+
+  openmetadata:
+    needs: plan
+    if: needs.plan.outputs.openmetadata != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.openmetadata) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+      MUTANT: ${{ matrix.mutant }}
+      PATHS: ${{ matrix.paths }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.refresh-openmetadata.txt
+      - name: Apply mutant
+        run: |
+          mkdir -p results
+          echo "$MUTANT" > results/mutant.txt
+          if [ "$MUTANT" != baseline ]; then
+            python scripts/protocol_v2_mutation.py --spec "patches/mutants/$MUTANT.json" --receipt results/mutation-receipt.json
+          fi
+      - uses: ./.github/actions/start-openmetadata
+        with:
+          compose-file: compose.openmetadata.yml
+          image-lock: ${{ inputs.image_lock }}
+      - name: Run paths
+        run: |
+          status=0
+          for path in $PATHS; do
+            if [ "$MUTANT" != baseline ]; then python scripts/protocol_v2_mutation.py --verify --receipt results/mutation-receipt.json; fi
+            python scripts/metamorphic_native.py "$path" --server http://127.0.0.1:8585 --output "results/$path" || status=1
+          done
+          exit $status
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml logs --no-color openmetadata-server > results/server.log 2>&1 || true
+          find results -path '*projects*' -name 'target' -type d -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e8-openmetadata-${{ matrix.mutant }}-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90

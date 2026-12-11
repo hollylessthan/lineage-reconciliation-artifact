@@ -1,0 +1,51 @@
+name: Server image provenance of the frozen run
+# Prints the server build provenance saved by protocol-v1 run 41354467241
+# (DataHub /config, OpenMetadata /system/version, docker compose image IDs) and
+# compares the recorded image IDs with the registry images currently behind the same tags.
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  provenance:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          run-id: 41354467241
+          github-token: ${{ github.token }}
+          repository: ${{ github.repository }}
+          path: frozen
+      - name: Print saved server provenance
+        run: |
+          shopt -s globstar nullglob
+          for f in frozen/**/server-config.json; do
+            echo "DHCONFIG $f $(jq -c '{versions: .versions, noCode: .noCode}' "$f" 2>/dev/null || head -c 600 "$f")"
+          done
+          for f in frozen/**/server-version.json; do
+            echo "OMVERSION $f $(jq -c . "$f" 2>/dev/null || head -c 600 "$f")"
+          done
+          for f in frozen/**/images.json; do
+            echo "IMAGES $f $(jq -c '[.[] | {ContainerName, Repository, Tag, ID}]' "$f" 2>/dev/null || head -c 1500 "$f")"
+          done
+          for f in frozen/**/image.json; do echo "REPODIGEST $f $(cat "$f")"; done
+      - name: Compare recorded image IDs with current registry images
+        run: |
+          shopt -s globstar nullglob
+          for f in frozen/**/images.json; do
+            jq -r '.[] | "\(.Repository):\(.Tag) \(.ID)"' "$f" 2>/dev/null
+          done | sort -u > recorded.txt
+          cat recorded.txt
+          while read -r ref recorded; do
+            docker pull -q "$ref" > /dev/null 2>&1 || { echo "IDCHECK $ref recorded=$recorded pull_failed"; continue; }
+            now=$(docker image inspect "$ref" --format '{{.Id}}')
+            digest=$(docker image inspect "$ref" --format '{{json .RepoDigests}}')
+            if [ "${now#sha256:}" = "${recorded#sha256:}" ] || [ "$now" = "$recorded" ] || [[ "$now" == *"${recorded#sha256:}"* ]]; then m=match; else m=differs; fi
+            echo "IDCHECK $ref recorded=$recorded current=$now $m repodigests=$digest"
+          done < recorded.txt
+          for ref in docker.getcollate.io/openmetadata/server:2.0.7 docker.getcollate.io/openmetadata/server:1.13.6 \
+                     docker.getcollate.io/openmetadata/ingestion:2.0.7 acryldata/datahub-gms:v1.5.0; do
+            docker pull -q "$ref" > /dev/null 2>&1 && echo "CURRENT $ref $(docker image inspect "$ref" --format '{{.Id}} {{json .RepoDigests}}')" || echo "CURRENT $ref pull_failed"
+          done

@@ -1,0 +1,18 @@
+{
+  "id": "om-m1-no-override-delete",
+  "package": "openmetadata-ingestion",
+  "version": "2.0.7.0",
+  "relative_path": "metadata/ingestion/sink/metadata_rest.py",
+  "fault_class": "retain_withdrawn",
+  "before": "        if add_lineage.override_lineage is True and (",
+  "after": "        if False and add_lineage.override_lineage is True and (  # MUTANT om-m1",
+  "rationale": "Override lineage never deletes by source before writing, so override paths accumulate. Single-step lineage is unchanged.",
+  "paths": [
+    "om-dbt-override",
+    "om-view"
+  ],
+  "expected_channel": "relations (MR1a, MR1c)",
+  "origin": "novel seeded fault",
+  "pristine_sha256": "8ae736cc9c92358ac6ef673dc9f05919e9ead51f560df024b63dc5159ca93611",
+  "mutated_sha256": "680c7b42d682a9b1ca17f0000a4e49a200a2375b5189bd6ac2e31e3b75030a96"
+}
