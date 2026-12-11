@@ -1,0 +1,119 @@
+name: Native refresh identity gate
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: refresh-gate-${{ github.sha }}
+  cancel-in-progress: false
+jobs:
+  datahub-identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATAHUB_VERSION: v1.8.0
+      DATAHUB_TOKEN_SERVICE_SALT: disposable-pilot-salt
+      DATAHUB_TOKEN_SERVICE_SIGNING_KEY: disposable-pilot-signing-key-0123456789
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install pinned native client and fixture compiler
+        run: pip install -r requirements.refresh-datahub.txt
+      - name: Test scorer and fixture invariants
+        run: python -m unittest discover -s tests -v
+      - name: Start disposable native server
+        run: |
+          mkdir -p results
+          sudo sysctl -w vm.max_map_count=262144
+          docker compose -f compose.datahub.yml --profile quickstart-backend config > results/compose.resolved.yml
+          df -h > results/disk-before.txt
+          docker compose -f compose.datahub.yml --profile quickstart-backend up -d --wait --wait-timeout 180 opensearch
+          curl --fail -X PUT http://127.0.0.1:9200/_cluster/settings -H 'Content-Type: application/json' --data-binary @ci-opensearch-settings.json > results/opensearch-settings.json
+          docker compose -f compose.datahub.yml --profile quickstart-backend up -d --wait --wait-timeout 600 datahub-gms-quickstart
+          curl --fail --retry 10 --retry-delay 3 http://127.0.0.1:8080/config > results/server-config.json
+          docker compose -f compose.datahub.yml images --format json > results/images.json
+      - name: Probe native identity and update scope
+        run: python scripts/refresh_gate.py datahub --output results/identity --server http://127.0.0.1:8080
+      - name: Record dependency resolution and server diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          df -h > results/disk-after.txt
+          docker compose -f compose.datahub.yml --profile quickstart-backend ps -a > results/services.txt
+          docker compose -f compose.datahub.yml --profile quickstart-backend logs --no-color > results/server.log 2>&1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: refresh-gate-datahub
+          path: results/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Stop disposable server
+        if: always()
+        run: docker compose -f compose.datahub.yml --profile quickstart-backend down -v
+
+  openmetadata-identity:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - name: Install pinned native client and compiler
+        run: pip install -r requirements.refresh-openmetadata.txt
+      - name: Start disposable native server
+        run: |
+          mkdir -p results
+          sudo sysctl -w vm.max_map_count=262144
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml config > results/compose.resolved.yml
+          df -h > results/disk-before.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml up -d --wait --wait-timeout 600 openmetadata-server
+          curl --fail --retry 10 --retry-delay 3 http://127.0.0.1:8585/api/v1/system/version > results/server-version.json
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml images --format json > results/images.json
+      - name: Probe native identity and update scope
+        run: python scripts/refresh_gate.py openmetadata --output results/identity --server http://127.0.0.1:8585
+      - name: Record dependency resolution and diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          df -h > results/disk-after.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml ps -a > results/services.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml logs --no-color > results/server.log 2>&1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: refresh-gate-openmetadata
+          path: results/
+          retention-days: 90
+          if-no-files-found: error
+      - name: Stop disposable server
+        if: always()
+        run: docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml down -v

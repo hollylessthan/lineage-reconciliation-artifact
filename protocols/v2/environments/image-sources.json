@@ -1,0 +1,20 @@
+{
+  "note": "E5 image sources. 'compose' entries are resolved with `docker compose ... config --images`; 'direct' lists images started by `services:` blocks or `docker run` in workflows and composite actions.",
+  "compose": [
+    {"args": ["-f", "compose.datahub.yml", "--profile", "quickstart-backend"], "env": {"DATAHUB_VERSION": "v1.8.0"}},
+    {"args": ["-f", "compose.datahub-1.5.0.yml", "--profile", "quickstart-backend"], "env": {"DATAHUB_VERSION": "v1.5.0"}},
+    {"args": ["-f", "compose.openmetadata.yml", "-f", "compose.openmetadata-pilot.yml"], "env": {}},
+    {"args": ["-f", "compose.openmetadata-1.13.6.yml", "-f", "compose.openmetadata-pilot.yml"], "env": {}},
+    {"args": ["-f", "compose.openmetadata-2.1.1.yml", "-f", "compose.openmetadata-pilot.yml"], "env": {}}
+  ],
+  "direct": [
+    "postgres:16.6",
+    "postgres:14",
+    "marquezproject/marquez:0.51.1",
+    "mysql:8.4.6",
+    "mariadb:11.4.8",
+    "clickhouse/clickhouse-server:24.8",
+    "trinodb/trino:476",
+    "mcr.microsoft.com/mssql/server:2022-latest"
+  ]
+}

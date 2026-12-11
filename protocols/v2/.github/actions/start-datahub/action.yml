@@ -1,0 +1,39 @@
+name: Start disposable DataHub
+description: Start DataHub GMS from compose.datahub.yml (or another file) and record server identity.
+inputs:
+  version:
+    description: DataHub image tag, e.g. v1.8.0
+    default: v1.8.0
+  compose-file:
+    default: compose.datahub.yml
+  image-lock:
+    description: Optional E5 image lock JSON; when set, the running images must match it
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        DATAHUB_VERSION: ${{ inputs.version }}
+        DATAHUB_TOKEN_SERVICE_SALT: disposable-pilot-salt
+        DATAHUB_TOKEN_SERVICE_SIGNING_KEY: disposable-pilot-signing-key-0123456789
+        COMPOSE_FILE_IN: ${{ inputs.compose-file }}
+        IMAGE_LOCK: ${{ inputs.image-lock }}
+      run: |
+        mkdir -p results
+        sudo sysctl -w vm.max_map_count=262144
+        DC=(docker compose -f "$COMPOSE_FILE_IN" --profile quickstart-backend)
+        if [ -n "$IMAGE_LOCK" ]; then
+          python scripts/protocol_v2_environment.py render-override "$IMAGE_LOCK" results/compose.pinned.json -- "${DC[@]:2}"
+          DC+=(-f results/compose.pinned.json)
+        fi
+        "${DC[@]}" up -d --wait --wait-timeout 180 opensearch
+        # CI disk-watermark tuning; older OpenSearch can reset the first request after reporting healthy.
+        ok=0; for i in $(seq 1 20); do curl -sf -X PUT http://127.0.0.1:9200/_cluster/settings -H 'Content-Type: application/json' --data-binary @ci-opensearch-settings.json && { ok=1; break; }; sleep 6; done
+        [ "$ok" = 1 ] || { echo "OpenSearch settings not applied"; exit 1; }
+        "${DC[@]}" up -d --wait --wait-timeout 600 datahub-gms-quickstart
+        curl --fail --retry 10 --retry-delay 3 http://127.0.0.1:8080/config > results/server-config.json
+        "${DC[@]}" images --format json > results/images.json
+        if [ -n "$IMAGE_LOCK" ]; then
+          python scripts/protocol_v2_environment.py assert-running "$IMAGE_LOCK" results/running-images.json
+        fi
