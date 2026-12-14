@@ -25,6 +25,8 @@ python scripts/hash_snapshot.py --check
 
 The first command verifies the frozen source and recomputes the extended analyses from preserved observations. No Docker, network access, catalog, or private repository is needed. See [Protocol v2 reproduction](docs/protocol-v2-reproduction.md) for coverage, provenance, evidence inspection, and optional live reproduction. The second command verifies the original 28-path, 26-admissible baseline. Under the revised evidence-tiered contract assignments, the original 17 MR1b differences comprise 15 replacement failures and two DataHub dbt characterizations; the eight original counterfactual alarms plus these two unsupported replacement judgments yield ten. The OpenLineage compatibility gap remains separate.
 
+Supporting records: [release-specific contract evidence](docs/contract-evidence.md), [extended-evaluation execution costs](docs/extended-evaluation-cost.md), and [configuration provenance](docs/protocol-v2-provenance.md).
+
 ## Reproduce the original protocol-v1 results
 
 With Python 3.9 or later, clone the repository and run these standard-library-only checks from its root:
@@ -56,7 +58,7 @@ The verifiers recompute relation verdicts and summary measures from recorded lin
 | `paper/tables/path-matrix.json`, `paper/tables/path-matrix.tex` | Machine-readable matrix and corresponding manuscript table |
 | `docs/verification.md`, `THIRD_PARTY_NOTICES.md` | Archive reconciliation, version checks, reproducibility scope and third-party notices |
 
-The frozen source identifier is `58c995f32abdf23d3441cc2bbb7053f7de247ee3` (`protocol-v1`). It identifies an original private experiment snapshot, not a publicly resolvable Git commit. The exported evidence and integrity checks in this repository are the reviewer-accessible record.
+The frozen source identifier is `58c995f32abdf23d3441cc2bbb7053f7de247ee3` (`protocol-v1`). It identifies the original experiment snapshot, not a publicly resolvable Git commit. The exported observations and integrity checks in this repository provide the reproduction record.
 
 ## Optional live Docker validation
 

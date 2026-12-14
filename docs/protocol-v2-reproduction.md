@@ -18,7 +18,7 @@ python protocols/v2/scripts/protocol_v2_fix_compare.py /tmp/lineage-v2/481960789
 python protocols/v2/scripts/protocol_v2_mutation_report.py /tmp/lineage-v2/48210928004
 ```
 
-The frozen scripts `analyze_protocol.py`, `results_from_logs.py`, `verify_protocol_artifacts.py`, and `audit_protocol_inventory.py` were original-run retrieval tools; their GitHub retrieval modes require access to the original private development repository and are not part of the public offline reproduction.
+The frozen scripts `analyze_protocol.py`, `results_from_logs.py`, `verify_protocol_artifacts.py`, and `audit_protocol_inventory.py` were original-run retrieval tools; their GitHub retrieval modes require access to the original experiment repository and are not part of the public offline reproduction.
 
 The extraction directory must not already exist. The compressed JSON bundles are grouped by original run and contain artifact names, IDs and relative filenames. They do not require GitHub credentials. The complete tracked-file SHA-256 inventory protects the export.
 
@@ -47,11 +47,13 @@ These unit tests do not require a running catalog. Without the DataHub SDK, the 
 | E3 Multi-writer | 48242314891 | `970cc0194abee4401c4dea9a75f61c39641b05ee` | 3 |
 | E9 Parse recovery | 48242318753 | `970cc0194abee4401c4dea9a75f61c39641b05ee` | 1 |
 
-The source commit identifiers refer to the original experiment snapshot, not publicly resolvable commits. The final frozen implementation is preserved under `protocols/v2/`; its 136 inputs and generated case manifest are verified by `protocol_v2_freeze.py verify`. The final protocol hash is `f7f05313aaf6948815539c9ac4298d5c67985bc2272814ca4726671177b37a9a`. The earlier measurements use the preceding frozen implementations; the graph rerun uses the size-scaled ingestion timeout, with unchanged scoring logic.
+The source commit identifiers refer to the original experiment snapshot, not publicly resolvable commits. See [historical prediction and configuration records](protocol-v2-records.md), the [historical freeze manifests](../evidence/v2/freeze-history/), and [execution ledger](../evidence/v2/execution-ledger.json) for the associated chronology and freeze-check outcomes. The final frozen implementation is preserved under `protocols/v2/`; its 136 inputs and generated case manifest are verified by `protocol_v2_freeze.py verify`. The final protocol hash is `f7f05313aaf6948815539c9ac4298d5c67985bc2272814ca4726671177b37a9a`. The earlier measurements use the preceding frozen implementations; the graph rerun uses the size-scaled ingestion timeout, with unchanged scoring logic.
 
 All 135 original archive bytes were checked against their GitHub Actions SHA-256 digests prior to export. The inventory records the original digests and the 133 included archives. Two chain-500 repetition-1 attempts timed out without a verdict and were excluded; the successful separate rerun supplies that case.
 
 The exports retain normalized observations, stable-state flags and delays, contract and relation metadata, recorded diagnostics, build/image identities, and patch/mutation hash receipts. Raw server/ingestion logs, runtime configurations containing credentials, third-party project content, absolute runner/import paths, and redundant reachability outputs are omitted. Import paths were checked against the receipt's package root before omission. Mining classifications and minimal sanitized diagnostic excerpts are retained, but raw diagnostic log tails are not. See [parse diagnostics](../evidence/v2/parse-diagnostics.json) for the four repository groups; the excerpts were present in both the before- and after-recovery first adapter attempts for every event in each group. The three Jaffle events were classified as dependency failures; their retained tails contain only warnings and do not establish a semantic-layer root cause. Parser attribution is based on the archived diagnostics, not a fresh parse. The offline verifier recomputes relation verdicts, graph gates, expected graphs, reachability and same-configuration differential comparisons; it checks the paired patches, mutation outcomes, persistence, event repetitions, multi-writer results and diagnostic/mining counts.
+
+For the release-specific contract assignments, see [contract evidence](contract-evidence.md). The [configuration provenance](protocol-v2-provenance.md) describes the configuration and analysis scope; [execution costs](extended-evaluation-cost.md) records the reported workflow durations.
 
 ## Expected results
 
@@ -67,3 +69,18 @@ The exports retain normalized observations, stable-state flags and delays, contr
 ## Optional live reproduction
 
 The frozen scripts, fixtures, Docker Compose files, registry digest lock, upstream patches, and workflow/action definitions are in `protocols/v2/`. For isolated live replay, use these files as the root of a disposable checkout with the respective catalog and connector dependencies. The workflow files record exact commands and matrix inputs; they are preserved as definitions rather than automatically scheduled jobs in this public artifact. Live validation requires Docker, network access, and adequate runner resources. The offline analysis does not claim that a new live run has been performed.
+
+### E9 parse-recovery input
+
+From the public artifact root, prepare a disposable copy of the frozen implementation and map the retained mining input to the exact filename expected by the historical workflow:
+
+```sh
+replay=$(mktemp -d)
+cp -R protocols/v2/. "$replay/"
+mkdir -p "$replay/evidence/probes"
+cp evidence/probes/dbt-history-mining.json "$replay/evidence/probes/dbt-history-mining-2026-11-01.json"
+cd "$replay"
+python scripts/protocol_v2_freeze.py verify
+```
+
+The retained mining JSON is byte-identical to the original input; its SHA-256 is recorded in the root snapshot inventory. This is the only external root-level input referenced by the reported v2 workflow definitions; generated reports and clones are created by the workflow. E9 uses `protocol-v2-mining.yml` with `development=false` and `remine=false`. The recorded extended parse-recovery environment resolved dbt-core 1.10.19, dbt-duckdb 1.10.1, dbt-bigquery 1.10.3, dbt-snowflake 1.10.8, dbt-databricks 1.10.19, and dbt-postgres 1.10.2 (run 48242318753, installation log). The workflow specifies version ranges rather than a complete dependency lock. Follow that workflow's parser installation and two commands in the disposable root. A new live replay needs access to the original public Git revisions and dependency packages; availability and version resolution may differ over time. Offline verification needs neither. The original workflow and frozen implementation are unchanged.
