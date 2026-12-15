@@ -1,0 +1,18 @@
+{
+  "id": "om-c0-docstring",
+  "package": "openmetadata-ingestion",
+  "version": "2.0.7.0",
+  "relative_path": "metadata/ingestion/sink/metadata_rest.py",
+  "fault_class": "valid_control",
+  "before": "        Writes the override lineage for the given lineage request.",
+  "after": "        Writes the override lineage for the given lineage request (control).",
+  "rationale": "Docstring-only edit; must not change any verdict.",
+  "paths": [
+    "om-dbt-override",
+    "om-view"
+  ],
+  "expected_channel": "none",
+  "origin": "negative control",
+  "pristine_sha256": "8ae736cc9c92358ac6ef673dc9f05919e9ead51f560df024b63dc5159ca93611",
+  "mutated_sha256": "644cc502fa66e8203616ee234ff3cf10ccd8772dfc7e7118f48dd4fa3518af90"
+}

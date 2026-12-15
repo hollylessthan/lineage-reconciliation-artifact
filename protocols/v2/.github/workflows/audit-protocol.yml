@@ -1,0 +1,22 @@
+name: Audit frozen protocol evidence inventory
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  audit-inventory:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Check frozen protocol inventory
+        run: python scripts/audit_protocol_inventory.py --run 41354467241 --output results/audit/inventory.json
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: post-protocol-inventory-audit
+          path: results/audit/
+          retention-days: 90

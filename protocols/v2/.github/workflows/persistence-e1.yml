@@ -1,0 +1,277 @@
+# E1 late-persistence check (docs/protocol-v2-e1.md). Manual dispatch only: never runs on push or PR.
+# Reruns the core paths of the newer release lines, then re-reads every history namespace after a
+# prespecified wait and again after restarting the catalog server.
+name: E1 late persistence
+on:
+  workflow_dispatch:
+    inputs:
+      development:
+        description: Development run (skips the protocol v2 freeze check; never reported)
+        type: boolean
+        default: false
+      reps:
+        description: JSON list of repetition labels
+        default: '[1,2,3]'
+        required: true
+      wait_seconds:
+        description: Minimum seconds between each history's stable read and its late re-read
+        default: '600'
+        required: true
+      poll_timeout:
+        description: Initial polling timeout in seconds (candidate sensitivity condition)
+        default: '60'
+        required: true
+      poll_interval:
+        description: Initial polling interval in seconds
+        default: '2'
+        required: true
+permissions:
+  contents: read
+env:
+  WAIT_SECONDS: ${{ inputs.wait_seconds }}
+  POLL_TIMEOUT: ${{ inputs.poll_timeout }}
+  POLL_INTERVAL: ${{ inputs.poll_interval }}
+jobs:
+  datahub:
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(inputs.reps) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DATAHUB_VERSION: v1.8.0
+      DATAHUB_TOKEN_SERVICE_SALT: disposable-pilot-salt
+      DATAHUB_TOKEN_SERVICE_SIGNING_KEY: disposable-pilot-signing-key-0123456789
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.refresh-datahub.txt
+      - run: python -m unittest discover -s tests -v
+      - name: Start disposable DataHub
+        run: |
+          mkdir -p results
+          sudo sysctl -w vm.max_map_count=262144
+          docker compose -f compose.datahub.yml --profile quickstart-backend up -d --wait --wait-timeout 180 opensearch
+          curl --fail -X PUT http://127.0.0.1:9200/_cluster/settings -H 'Content-Type: application/json' --data-binary @ci-opensearch-settings.json
+          docker compose -f compose.datahub.yml --profile quickstart-backend up -d --wait --wait-timeout 600 datahub-gms-quickstart
+          curl --fail --retry 10 --retry-delay 3 http://127.0.0.1:8080/config > results/server-config.json
+          docker compose -f compose.datahub.yml images --format json > results/images.json
+      - name: dbt (Replace)
+        # Run every path even if an earlier path trips the integrity gate; the job still fails.
+        if: ${{ !cancelled() }}
+        run: python scripts/metamorphic_native.py dh-dbt --server http://127.0.0.1:8080 --output results/dh-dbt --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: PostgreSQL views (Replace)
+        # Run every path even if an earlier path trips the integrity gate; the job still fails.
+        if: ${{ !cancelled() }}
+        run: python scripts/metamorphic_native.py dh-view --server http://127.0.0.1:8080 --output results/dh-view --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: PostgreSQL views, incremental_lineage (Additive)
+        # Run every path even if an earlier path trips the integrity gate; the job still fails.
+        if: ${{ !cancelled() }}
+        run: python scripts/metamorphic_native.py dh-view-incremental --server http://127.0.0.1:8080 --output results/dh-view-incremental --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: OpenLineage endpoint
+        # Run every path even if an earlier path trips the integrity gate; the job still fails.
+        if: ${{ !cancelled() }}
+        run: python scripts/metamorphic_native.py dh-ol --server http://127.0.0.1:8080 --output results/dh-ol --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: E1 late re-read (prespecified wait)
+        if: ${{ !cancelled() }}
+        run: python scripts/late_persistence.py --server http://127.0.0.1:8080 --label late --wait-seconds "$WAIT_SECONDS" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" results/dh-dbt results/dh-view results/dh-view-incremental results/dh-ol
+      - name: E1 late re-read, index layer
+        if: ${{ !cancelled() }}
+        run: python scripts/late_persistence.py --server http://127.0.0.1:8080 --label late-index --wait-seconds "$WAIT_SECONDS" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" results/dh-dbt results/dh-view results/dh-view-incremental results/dh-ol
+      - name: E1 restart catalog server
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose -f compose.datahub.yml --profile quickstart-backend restart datahub-gms-quickstart
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8080/config > /dev/null && break; sleep 6; done
+          curl --fail http://127.0.0.1:8080/config > /dev/null
+      - name: E1 re-read after restart
+        if: ${{ !cancelled() }}
+        # Restart reads use the initial polling interval and at least the initial timeout (minimum 120 s).
+        run: |
+          RESTART_TIMEOUT=$(python -c 'import os; print(max(120.0, float(os.environ["POLL_TIMEOUT"])))')
+          python scripts/late_persistence.py --server http://127.0.0.1:8080 --label restart --wait-seconds 0 --timeout "$RESTART_TIMEOUT" --interval "$POLL_INTERVAL" results/dh-dbt results/dh-view results/dh-view-incremental results/dh-ol
+          python scripts/late_persistence.py --server http://127.0.0.1:8080 --label restart-index --wait-seconds 0 --timeout "$RESTART_TIMEOUT" --interval "$POLL_INTERVAL" results/dh-dbt results/dh-view results/dh-view-incremental results/dh-ol
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.datahub.yml --profile quickstart-backend logs --no-color > results/server.log 2>&1
+          rm -rf results/real-manifests
+          find results -path '*projects*' -name 'target' -type d -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: metamorphic-datahub-e1-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90
+      - if: always()
+        run: docker compose -f compose.datahub.yml --profile quickstart-backend down -v
+
+
+  openmetadata:
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(inputs.reps) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.refresh-openmetadata.txt
+      - name: Start disposable OpenMetadata
+        run: |
+          mkdir -p results
+          sudo sysctl -w vm.max_map_count=262144
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml up -d --wait --wait-timeout 600 openmetadata-server
+          curl --fail --retry 10 --retry-delay 3 http://127.0.0.1:8585/api/v1/system/version > results/server-version.json
+      - name: dbt overrideLineage=true (Replace)
+        # Run every path even if an earlier path trips the integrity gate; the job still fails.
+        if: ${{ !cancelled() }}
+        run: python scripts/metamorphic_native.py om-dbt-override --server http://127.0.0.1:8585 --output results/om-dbt-override --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: dbt default (Additive)
+        # Run every path even if an earlier path trips the integrity gate; the job still fails.
+        if: ${{ !cancelled() }}
+        run: python scripts/metamorphic_native.py om-dbt-default --server http://127.0.0.1:8585 --output results/om-dbt-default --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: PostgreSQL views overrideViewLineage=true (Replace)
+        # Run every path even if an earlier path trips the integrity gate; the job still fails.
+        if: ${{ !cancelled() }}
+        run: python scripts/metamorphic_native.py om-view --server http://127.0.0.1:8585 --output results/om-view --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: OpenLineage REST endpoint
+        # Run every path even if an earlier path trips the integrity gate; the job still fails.
+        if: ${{ !cancelled() }}
+        run: python scripts/metamorphic_native.py om-ol --server http://127.0.0.1:8585 --output results/om-ol --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: E1 late re-read (prespecified wait)
+        if: ${{ !cancelled() }}
+        run: python scripts/late_persistence.py --server http://127.0.0.1:8585 --label late --wait-seconds "$WAIT_SECONDS" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" results/om-dbt-override results/om-dbt-default results/om-view results/om-ol
+      - name: E1 late re-read, index layer
+        if: ${{ !cancelled() }}
+        run: python scripts/late_persistence.py --server http://127.0.0.1:8585 --label late-index --wait-seconds "$WAIT_SECONDS" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" results/om-dbt-override results/om-dbt-default results/om-view results/om-ol
+      - name: E1 restart catalog server
+        if: ${{ !cancelled() }}
+        run: |
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml restart openmetadata-server
+          for i in $(seq 1 100); do curl -sf http://127.0.0.1:8585/api/v1/system/version > /dev/null && break; sleep 6; done
+          curl --fail http://127.0.0.1:8585/api/v1/system/version > /dev/null
+      - name: E1 re-read after restart
+        if: ${{ !cancelled() }}
+        # Restart reads use the initial polling interval and at least the initial timeout (minimum 120 s).
+        run: |
+          RESTART_TIMEOUT=$(python -c 'import os; print(max(120.0, float(os.environ["POLL_TIMEOUT"])))')
+          python scripts/late_persistence.py --server http://127.0.0.1:8585 --label restart --wait-seconds 0 --timeout "$RESTART_TIMEOUT" --interval "$POLL_INTERVAL" results/om-dbt-override results/om-dbt-default results/om-view results/om-ol
+          python scripts/late_persistence.py --server http://127.0.0.1:8585 --label restart-index --wait-seconds 0 --timeout "$RESTART_TIMEOUT" --interval "$POLL_INTERVAL" results/om-dbt-override results/om-dbt-default results/om-view results/om-ol
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml logs --no-color openmetadata-server > results/server.log 2>&1
+          find results -path '*projects*' -name 'target' -type d -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: metamorphic-openmetadata-e1-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90
+      - if: always()
+        run: docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml down -v
+
+
+  marquez:
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(inputs.reps) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_USER: marquez
+          POSTGRES_PASSWORD: marquez
+          POSTGRES_DB: marquez
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U marquez -d marquez" --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - run: pip install requests==2.32.3
+      - run: python -m unittest tests.test_metamorphic_core -v
+      - name: Start disposable Marquez 0.51.1
+        run: |
+          mkdir -p results
+          docker run -d --name marquez --network host -e MARQUEZ_CONFIG=marquez.dev.yml \
+            -e POSTGRES_HOST=127.0.0.1 -e POSTGRES_PORT=5432 marquezproject/marquez:0.51.1
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:5000/api/v1/namespaces > results/namespaces.json && break; sleep 3; done
+          curl --fail http://127.0.0.1:5000/api/v1/namespaces
+          docker image inspect marquezproject/marquez:0.51.1 --format '{{json .RepoDigests}}' > results/image.json
+      - name: OpenLineage consumer (Replace per job version)
+        run: python scripts/metamorphic_native.py marquez-ol --server http://127.0.0.1:5000 --output results/marquez-ol --poll-timeout "$POLL_TIMEOUT" --poll-interval "$POLL_INTERVAL"
+      - name: E1 late re-read (prespecified wait)
+        if: ${{ !cancelled() }}
+        run: python scripts/late_persistence.py --server http://127.0.0.1:5000 --label late --wait-seconds "$WAIT_SECONDS" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" results/marquez-ol
+      - name: E1 late re-read, index layer
+        if: ${{ !cancelled() }}
+        run: python scripts/late_persistence.py --server http://127.0.0.1:5000 --label late-index --wait-seconds "$WAIT_SECONDS" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" results/marquez-ol
+      - name: E1 restart catalog server
+        if: ${{ !cancelled() }}
+        run: |
+          docker restart marquez
+          for i in $(seq 1 60); do curl -sf http://127.0.0.1:5000/api/v1/namespaces > /dev/null && break; sleep 3; done
+          curl --fail http://127.0.0.1:5000/api/v1/namespaces > /dev/null
+      - name: E1 re-read after restart
+        if: ${{ !cancelled() }}
+        # Restart reads use the initial polling interval and at least the initial timeout (minimum 120 s).
+        run: |
+          RESTART_TIMEOUT=$(python -c 'import os; print(max(120.0, float(os.environ["POLL_TIMEOUT"])))')
+          python scripts/late_persistence.py --server http://127.0.0.1:5000 --label restart --wait-seconds 0 --timeout "$RESTART_TIMEOUT" --interval "$POLL_INTERVAL" results/marquez-ol
+          python scripts/late_persistence.py --server http://127.0.0.1:5000 --label restart-index --wait-seconds 0 --timeout "$RESTART_TIMEOUT" --interval "$POLL_INTERVAL" results/marquez-ol
+      - if: always()
+        run: docker logs marquez > results/server.log 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: metamorphic-marquez-e1-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90

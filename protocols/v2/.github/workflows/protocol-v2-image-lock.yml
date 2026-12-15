@@ -1,0 +1,28 @@
+# E5: resolve every image named in environments/image-sources.json to a registry digest.
+# Manual only. Starts no catalog. Review the artifact, then commit it as environments/image-lock.json.
+name: Protocol v2 image lock
+on:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  lock:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Enumerate images
+        run: python3 scripts/protocol_v2_environment.py enumerate environments/image-sources.json results/images.json
+      - name: Resolve registry digests
+        run: |
+          python3 scripts/protocol_v2_environment.py lock results/images.json results/image-lock.json
+          python3 scripts/protocol_v2_environment.py verify results/images.json results/image-lock.json
+          docker buildx version > results/buildx-version.txt
+          date -u +%Y-%m-%dT%H:%M:%SZ > results/resolved-at.txt
+          # Also print the lock: artifacts are not reachable from every analysis environment.
+          echo "IMAGE_LOCK_BEGIN"; cat results/image-lock.json; echo "IMAGE_LOCK_END"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: image-lock
+          path: results/
+          retention-days: 90

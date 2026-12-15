@@ -1,0 +1,29 @@
+# No catalog or experiment execution. Offline validation only.
+name: Protocol v2 offline validation
+on:
+  pull_request:
+    paths:
+      - 'scripts/**'
+      - 'tests/**'
+      - '.github/workflows/protocol-v2-offline.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - run: pip install requests==2.32.3
+      - run: python -m compileall -q scripts tests
+      - run: python -m unittest discover -s tests -p 'test_protocol_v2*.py' -v
+      # Explicit modules: a missing file fails the job instead of silently running zero tests
+      # (unittest discover exits 0 with no tests on Python 3.11).
+      - run: python -m unittest -v tests.test_late_persistence tests.test_summarize_persistence tests.test_metamorphic_core
+      - name: Historical retention analyzer (mandatory)
+        run: python -m unittest -v tests.test_r1_retention_check
+      - run: python scripts/protocol_v2_matrix.py --manifest

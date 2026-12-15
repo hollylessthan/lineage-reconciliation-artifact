@@ -1,0 +1,212 @@
+# Native graph and OpenLineage event cases from scripts/protocol_v2_matrix.py
+# (E2 repetitions, E3 graph shapes and sizes, E4 matched baselines, E10 derived impact, E11 matched events).
+# Manual dispatch only. Every case repetition runs on its own runner with a fresh catalog deployment.
+name: Protocol v2 live cases
+on:
+  workflow_dispatch:
+    inputs:
+      development:
+        description: Development run (skips the protocol v2 freeze check; never reported)
+        type: boolean
+        default: false
+      cases:
+        description: 'JSON list of case IDs from `protocol_v2_matrix.py --manifest`, or "all"'
+        required: true
+      max_reps:
+        description: Cap repetitions per case (empty = manifest value)
+        default: ''
+        required: false
+      poll_timeout:
+        default: '60'
+        required: true
+      poll_interval:
+        default: '2'
+        required: true
+      image_lock:
+        description: Committed image lock; required for reported runs
+        default: ''
+        required: false
+permissions:
+  contents: read
+env:
+  POLL_TIMEOUT: ${{ inputs.poll_timeout }}
+  POLL_INTERVAL: ${{ inputs.poll_interval }}
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      datahub: ${{ steps.plan.outputs.datahub }}
+      openmetadata: ${{ steps.plan.outputs.openmetadata }}
+      marquez: ${{ steps.plan.outputs.marquez }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - id: plan
+        env:
+          CASES: ${{ inputs.cases }}
+          MAX_REPS: ${{ inputs.max_reps }}
+        run: |
+          args=(--plan "$CASES")
+          if [ -n "$MAX_REPS" ]; then args+=(--max-reps "$MAX_REPS"); fi
+          python3 scripts/protocol_v2_matrix.py "${args[@]}" > plan.json
+          cat plan.json
+          for c in datahub openmetadata marquez; do
+            echo "$c=$(python3 -c 'import json,sys; print(json.dumps(json.load(open("plan.json"))[sys.argv[1]]))' $c)" >> "$GITHUB_OUTPUT"
+          done
+
+  datahub:
+    needs: plan
+    if: needs.plan.outputs.datahub != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.datahub) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+      CASE: ${{ matrix.case }}
+      REP: ${{ matrix.rep }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.refresh-datahub.txt
+      - uses: ./.github/actions/start-datahub
+        with:
+          version: v1.8.0
+          image-lock: ${{ inputs.image_lock }}
+      - name: Run case
+        run: |
+          python scripts/protocol_v2_matrix.py --case "$CASE" --rep "$REP" --server http://127.0.0.1:8080 \
+            --output "results/$CASE-rep$REP" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" --execute-development
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.datahub.yml --profile quickstart-backend logs --no-color > results/server.log 2>&1 || true
+          find results -path '*projects*' -name 'target' -type d -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v2-${{ matrix.case }}-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90
+
+  openmetadata:
+    needs: plan
+    if: needs.plan.outputs.openmetadata != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.openmetadata) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 240
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+      CASE: ${{ matrix.case }}
+      REP: ${{ matrix.rep }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.refresh-openmetadata.txt
+      - uses: ./.github/actions/start-openmetadata
+        with:
+          compose-file: compose.openmetadata.yml
+          image-lock: ${{ inputs.image_lock }}
+      - name: Run case
+        run: |
+          python scripts/protocol_v2_matrix.py --case "$CASE" --rep "$REP" --server http://127.0.0.1:8585 \
+            --output "results/$CASE-rep$REP" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" --execute-development
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.openmetadata.yml -f compose.openmetadata-pilot.yml logs --no-color openmetadata-server > results/server.log 2>&1 || true
+          find results -path '*projects*' -name 'target' -type d -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v2-${{ matrix.case }}-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90
+
+  marquez:
+    needs: plan
+    if: needs.plan.outputs.marquez != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.marquez) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    services:
+      postgres:
+        image: postgres:14
+        env:
+          POSTGRES_USER: marquez
+          POSTGRES_PASSWORD: marquez
+          POSTGRES_DB: marquez
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U marquez -d marquez" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      CASE: ${{ matrix.case }}
+      REP: ${{ matrix.rep }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+      - run: pip install requests==2.32.3
+      - uses: ./.github/actions/start-marquez
+        with:
+          image-lock: ${{ inputs.image_lock }}
+      - name: Run case
+        run: |
+          python scripts/protocol_v2_matrix.py --case "$CASE" --rep "$REP" --server http://127.0.0.1:5000 \
+            --output "results/$CASE-rep$REP" --timeout "$POLL_TIMEOUT" --interval "$POLL_INTERVAL" --execute-development
+      - if: always()
+        run: docker logs marquez > results/server.log 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v2-${{ matrix.case }}-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90

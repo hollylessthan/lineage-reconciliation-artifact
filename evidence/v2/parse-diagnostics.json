@@ -1,0 +1,40 @@
+{
+  "source_artifact_id": 16257990557,
+  "source_archive_sha256": "3efbef532ade5865e37de76f10a0f5b46719655b200c4c84fd026354b6cf6b25",
+  "source_member": "parse-recovery.json",
+  "excerpt_location": "before_recovery.attempts[0].tail and after_recovery.attempts[0].tail for each event",
+  "groups": [
+    {
+      "repo": "dbt-labs/jaffle-sl-template",
+      "event_count": 3,
+      "recorded_class": "deps_failed",
+      "attribution": "undetermined underlying cause",
+      "excerpt_kind": "warning only",
+      "excerpt": "MFTimespineWithoutYamlConfigurationDeprecation: 1 occurrence"
+    },
+    {
+      "repo": "dpguthrie/snowflake-dbt-demo-project",
+      "event_count": 1,
+      "recorded_class": "compilation_error",
+      "attribution": "missing package macro",
+      "excerpt_kind": "error",
+      "excerpt": "No macro named 'create_primary_key' found within namespace: 'dbt_constraints'"
+    },
+    {
+      "repo": "gip-inclusion/pilotage-airflow",
+      "event_count": 1,
+      "recorded_class": "compilation_error",
+      "attribution": "malformed YAML",
+      "excerpt_kind": "error",
+      "excerpt": "did not find expected '-' indicator"
+    },
+    {
+      "repo": "techvaquero/dbtpcdi",
+      "event_count": 12,
+      "recorded_class": "compilation_error",
+      "attribution": "rejected source key",
+      "excerpt_kind": "error",
+      "excerpt": "Additional properties are not allowed ('catalog' was unexpected)"
+    }
+  ]
+}

@@ -1,0 +1,117 @@
+diff --git a/ingestion/src/metadata/ingestion/lineage/parser.py b/ingestion/src/metadata/ingestion/lineage/parser.py
+index 744e6465..ff0f6a89 100644
+--- a/ingestion/src/metadata/ingestion/lineage/parser.py
++++ b/ingestion/src/metadata/ingestion/lineage/parser.py
+@@ -228,6 +228,9 @@ class LineageParser:
+         self.query_hash = self.get_query_hash(query)
+         self.query_parsing_success = True
+         self.query_parsing_failure_reason = None
++        # SqlParse, the last resort, accepts SQL it cannot read and then reports no tables, so an
++        # empty result from it does not prove the query reads nothing
++        self.used_fallback_parser = False
+         self.dialect = dialect
+         self.masked_query = None
+         self._clean_query = self.clean_raw_query(query)
+@@ -854,6 +857,7 @@ class LineageParser:
+             lr_sqlparse = None
+ 
+         if lr_sqlparse:
++            self.used_fallback_parser = True
+             self.query_hash += "-SqlParse"
+             logger.debug(f"[{self.query_hash}] Selected SqlParse for query parsing")
+             return lr_sqlparse
+diff --git a/ingestion/src/metadata/ingestion/source/database/lineage_processors.py b/ingestion/src/metadata/ingestion/source/database/lineage_processors.py
+index 4419aba7..439910ef 100644
+--- a/ingestion/src/metadata/ingestion/source/database/lineage_processors.py
++++ b/ingestion/src/metadata/ingestion/source/database/lineage_processors.py
+@@ -43,6 +43,7 @@ from metadata.ingestion.lineage.sql_lineage import get_lineage_by_query
+ from metadata.ingestion.lineage.tsql import TSQL_SWITCH_STATEMENT
+ from metadata.ingestion.models.ometa_lineage import (
+     LineageRequest,
++    OMetaDeleteLineageBySource,
+     OMetaFQNLineageRequest,
+     OMetaLineageRequest,
+ )
+@@ -463,7 +464,10 @@ def view_lineage_processor(
+                 extension=extension,
+                 parser_factory=parser_factory,
+             ):
+-                if lineage.right is not None:
++                if isinstance(lineage.right, OMetaDeleteLineageBySource):
++                    if overrideViewLineage:
++                        queue.put(lineage)
++                elif lineage.right is not None:
+                     view_fqn = fqn.build(
+                         metadata=metadata,
+                         entity_type=Table,
+diff --git a/ingestion/src/metadata/utils/db_utils.py b/ingestion/src/metadata/utils/db_utils.py
+index 4fe5b86d..0d72f0fb 100644
+--- a/ingestion/src/metadata/utils/db_utils.py
++++ b/ingestion/src/metadata/utils/db_utils.py
+@@ -27,6 +27,7 @@ from metadata.generated.schema.metadataIngestion.parserconfig.queryParserConfig
+     QueryParserType,
+ )
+ from metadata.generated.schema.type.entityLineage import Source as LineageSource
++from metadata.generated.schema.type.entityReference import EntityReference
+ from metadata.ingestion.api.models import Either
+ from metadata.ingestion.lineage.models import ConnectionTypeDialectMapper
+ from metadata.ingestion.lineage.parser import LineageParser
+@@ -34,7 +35,7 @@ from metadata.ingestion.lineage.sql_lineage import (
+     get_lineage_by_query,
+     get_lineage_via_table_entity,
+ )
+-from metadata.ingestion.models.ometa_lineage import LineageRequest
++from metadata.ingestion.models.ometa_lineage import LineageRequest, OMetaDeleteLineageBySource
+ from metadata.ingestion.ometa.ometa_api import OpenMetadata
+ from metadata.ingestion.source.models import TableView
+ from metadata.utils import fqn
+@@ -68,10 +69,12 @@ def get_view_lineage(
+     parser_type: QueryParserType,
+     extension: ViewLineageExtension | None = None,
+     parser_factory: ViewLineageParserFactory | None = None,
+-) -> Iterable[Either[LineageRequest]]:
++) -> Iterable[Either[LineageRequest] | Either[OMetaDeleteLineageBySource]]:
+     """
+     Method to generate view lineage
+     Now supports cross-database lineage by accepting a list of service names.
++    A view the parser read and found reading no table yields an `OMetaDeleteLineageBySource`
++    for its view lineage instead of edges.
+ 
+     `extension` lets a connector contribute the edges its dialect expresses outside of
+     the query the parsers see -- see `LineageSource.get_view_lineage_extension`.
+@@ -187,13 +190,34 @@ def get_view_lineage(
+                 or []
+             )
+ 
++        extension_contributed = False
+         if extension:
+-            yield from extension(
++            for lineage in extension(
+                 metadata=metadata,
+                 view=view,
+                 view_entity=table_entity,
+                 service_names=service_names,
+                 masked_query=lineage_parser.masked_query,
++            ):
++                extension_contributed = True
++                yield lineage
++
++        if (
++            lineage_parser.parser
++            and not lineage_parser.used_fallback_parser
++            and not lineage_parser.source_tables
++            and not extension_contributed
++        ):
++            # No edge is left to carry the override delete, so ask for it explicitly. Every other
++            # empty outcome (no definition, unreadable SQL, upstream not ingested yet) keeps the
++            # stored lineage, and the caller only applies this under `overrideViewLineage`.
++            # ADR:2026-11-09-override-view-lineage-deletes-only-for-a-provably-tableless-view
++            yield Either(
++                left=None,
++                right=OMetaDeleteLineageBySource(
++                    entity=EntityReference(id=table_entity.id, type="table"),
++                    source=LineageSource.ViewLineage,
++                ),
+             )
+     except Exception as exc:
+         logger.debug(traceback.format_exc())

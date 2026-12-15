@@ -1,0 +1,27 @@
+name: Start disposable Marquez
+description: Start the Marquez API against the job's postgres service container.
+inputs:
+  image:
+    default: marquezproject/marquez:0.51.1
+  image-lock:
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        MARQUEZ_IMAGE: ${{ inputs.image }}
+        IMAGE_LOCK: ${{ inputs.image-lock }}
+      run: |
+        mkdir -p results
+        if [ -n "$IMAGE_LOCK" ]; then
+          MARQUEZ_IMAGE=$(python -c 'import json,os,sys; sys.path.insert(0,"scripts"); from protocol_v2_environment import lookup; p=lookup(json.load(open(os.environ["IMAGE_LOCK"])), os.environ["MARQUEZ_IMAGE"]); print(p) if p else sys.exit("marquez image not in lock")')
+        fi
+        docker run -d --name marquez --network host -e MARQUEZ_CONFIG=marquez.dev.yml \
+          -e POSTGRES_HOST=127.0.0.1 -e POSTGRES_PORT=5432 "$MARQUEZ_IMAGE"
+        for i in $(seq 1 60); do curl -sf http://127.0.0.1:5000/api/v1/namespaces > results/namespaces.json && break; sleep 3; done
+        curl --fail http://127.0.0.1:5000/api/v1/namespaces > /dev/null
+        docker image inspect "$MARQUEZ_IMAGE" --format '{{json .RepoDigests}}' > results/image.json
+        if [ -n "$IMAGE_LOCK" ]; then
+          python scripts/protocol_v2_environment.py assert-running "$IMAGE_LOCK" results/running-images.json
+        fi

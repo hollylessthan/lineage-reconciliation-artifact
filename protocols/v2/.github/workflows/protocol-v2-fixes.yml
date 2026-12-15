@@ -1,0 +1,228 @@
+# E6/E7: paired pre/post-fix runs on identical histories (docs/protocol-v2-fixes.md).
+# Manual dispatch only. "pre" is the unpatched connector, "post" applies the vendored upstream diffs in
+# patches/upstream/ (hash-verified). Each matrix cell is a fresh runner and a fresh catalog deployment.
+name: Protocol v2 fix validation
+on:
+  workflow_dispatch:
+    inputs:
+      development:
+        description: Development run (skips the protocol v2 freeze check; never reported)
+        type: boolean
+        default: false
+      reps:
+        description: JSON list of repetition labels
+        default: '[1,2,3]'
+        required: true
+      arms:
+        description: JSON list of arms
+        default: '["pre","post"]'
+        required: true
+      catalogs:
+        description: JSON list of catalogs to run ("multiwriter" adds the E3 multi-writer job)
+        default: '["datahub","openmetadata"]'
+        required: true
+      image_lock:
+        description: Optional committed image lock (e.g. environments/image-lock.json); required for reported runs
+        default: ''
+        required: false
+permissions:
+  contents: read
+env:
+  IMAGE_LOCK: ${{ inputs.image_lock }}
+jobs:
+  datahub:
+    if: contains(fromJSON(inputs.catalogs), 'datahub')
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: ${{ fromJSON(inputs.arms) }}
+        rep: ${{ fromJSON(inputs.reps) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+      ARM: ${{ matrix.arm }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.11'
+          cache: pip
+      - run: pip install -r requirements.refresh-datahub.txt
+      - name: Apply upstream fix proposals (post arm)
+        run: |
+          mkdir -p results
+          echo "$ARM" > results/arm.txt
+          if [ "$ARM" = post ]; then
+            python scripts/protocol_v2_patch.py apply --receipt results/patch-receipt.json \
+              datahub-21104-9fe55686.diff datahub-21105-469dff82.diff
+          elif [ "$ARM" != pre ]; then
+            echo "unknown arm $ARM"; exit 1
+          fi
+      - uses: ./.github/actions/start-datahub
+        with:
+          version: v1.8.0
+          image-lock: ${{ inputs.image_lock }}
+      - name: Run paired paths
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          # dh-dbt (R3) and dh-view (R1) are the patched operations; dh-view-incremental and dh-ol are
+          # unaffected controls that must keep their pre-fix verdicts.
+          for path in dh-dbt dh-view dh-view-incremental dh-ol; do
+            if [ "$ARM" = post ]; then python scripts/protocol_v2_patch.py verify --receipt results/patch-receipt.json; fi
+            python scripts/metamorphic_native.py "$path" --server http://127.0.0.1:8080 --output "results/$path" || status=1
+          done
+          exit $status
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.datahub.yml --profile quickstart-backend logs --no-color > results/server.log 2>&1 || true
+          find results -path '*projects*' -name 'target' -type d -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e6-datahub-${{ matrix.arm }}-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90
+
+  openmetadata:
+    if: contains(fromJSON(inputs.catalogs), 'openmetadata')
+    strategy:
+      fail-fast: false
+      matrix:
+        arm: ${{ fromJSON(inputs.arms) }}
+        rep: ${{ fromJSON(inputs.reps) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+      ARM: ${{ matrix.arm }}
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.e6-openmetadata.txt
+      - name: Apply merged upstream fixes (post arm)
+        run: |
+          mkdir -p results
+          echo "$ARM" > results/arm.txt
+          if [ "$ARM" = post ]; then
+            python scripts/protocol_v2_patch.py apply --receipt results/patch-receipt.json \
+              openmetadata-37429-50f2e294.diff openmetadata-37430-5c3512e6.diff
+          elif [ "$ARM" != pre ]; then
+            echo "unknown arm $ARM"; exit 1
+          fi
+      - uses: ./.github/actions/start-openmetadata
+        with:
+          compose-file: compose.openmetadata-2.1.1.yml
+          image-lock: ${{ inputs.image_lock }}
+      - name: Run paired paths
+        if: ${{ !cancelled() }}
+        run: |
+          status=0
+          # om-dbt-override and om-view (R2) are the patched operations; om-dbt-default (additive) and
+          # om-ol (event path) are unaffected controls.
+          for path in om-dbt-override om-view om-dbt-default om-ol; do
+            if [ "$ARM" = post ]; then python scripts/protocol_v2_patch.py verify --receipt results/patch-receipt.json; fi
+            python scripts/metamorphic_native.py "$path" --server http://127.0.0.1:8585 --output "results/$path" || status=1
+          done
+          exit $status
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.openmetadata-2.1.1.yml -f compose.openmetadata-pilot.yml logs --no-color openmetadata-server > results/server.log 2>&1 || true
+          find results -path '*projects*' -name 'target' -type d -prune -exec rm -rf {} +
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e6-openmetadata-${{ matrix.arm }}-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90
+
+  multiwriter:
+    # E3 multi-writer (amendment 4): W1 = PostgreSQL view lineage on the patched connector,
+    # W2 = lineage API writer (source Manual). Runs only when catalogs includes "multiwriter".
+    if: contains(fromJSON(inputs.catalogs), 'multiwriter')
+    strategy:
+      fail-fast: false
+      matrix:
+        rep: ${{ fromJSON(inputs.reps) }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    services:
+      postgres:
+        image: postgres:16.6
+        env:
+          POSTGRES_USER: pilot
+          POSTGRES_PASSWORD: pilot
+          POSTGRES_DB: fixture
+        ports: ['5432:5432']
+        options: --health-cmd "pg_isready -U pilot -d fixture" --health-interval 5s --health-timeout 5s --health-retries 12
+    env:
+      DO_NOT_TRACK: '1'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Verify protocol v2 freeze
+        if: ${{ !inputs.development }}
+        run: python3 scripts/protocol_v2_freeze.py verify
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.e6-openmetadata.txt
+      - name: Apply merged upstream fixes
+        run: |
+          mkdir -p results
+          python scripts/protocol_v2_patch.py apply --receipt results/patch-receipt.json \
+            openmetadata-37429-50f2e294.diff openmetadata-37430-5c3512e6.diff
+      - uses: ./.github/actions/start-openmetadata
+        with:
+          compose-file: compose.openmetadata-2.1.1.yml
+          image-lock: ${{ inputs.image_lock }}
+      - name: Run multi-writer histories
+        run: |
+          python scripts/protocol_v2_patch.py verify --receipt results/patch-receipt.json
+          python scripts/protocol_v2_multiwriter.py --server http://127.0.0.1:8585 --output results/multiwriter
+      - name: Diagnostics
+        if: always()
+        run: |
+          mkdir -p results
+          pip freeze > results/pip-freeze.txt
+          docker compose -f compose.openmetadata-2.1.1.yml -f compose.openmetadata-pilot.yml logs --no-color openmetadata-server > results/server.log 2>&1 || true
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: e3-multiwriter-rep${{ matrix.rep }}
+          path: results/
+          retention-days: 90

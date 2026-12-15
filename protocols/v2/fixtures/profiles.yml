@@ -1,0 +1,8 @@
+reconciliation_fixture:
+  target: dev
+  outputs:
+    dev:
+      type: duckdb
+      path: fixture.duckdb
+      schema: main
+      threads: 1

@@ -1,0 +1,17 @@
+{
+  "id": "dh-m3-self-edge",
+  "package": "acryl-datahub",
+  "version": "1.7.0.19",
+  "relative_path": "datahub/ingestion/source/dbt/dbt_common.py",
+  "fault_class": "unexpected_extra",
+  "before": "            if not upstream_urns:\n                return None\n\n            # Same as COPY lineage",
+  "after": "            upstream_urns = list(upstream_urns) + [node_urn] if upstream_urns else upstream_urns  # MUTANT dh-m3\n            if not upstream_urns:\n                return None\n\n            # Same as COPY lineage",
+  "rationale": "Nonempty dbt lineage gains an undeclared self-edge.",
+  "paths": [
+    "dh-dbt"
+  ],
+  "expected_channel": "fresh-state oracle (integrity gate)",
+  "origin": "novel seeded fault",
+  "pristine_sha256": "6db07e4892377a1f5c4ec3e176a23aa13b2ad34353d2176974afc9dc66d9dc0c",
+  "mutated_sha256": "dc11c2f9ba8a10691d52aaae35fa3f5d538b0dea8d8d419acc0a1ee812fd916c"
+}

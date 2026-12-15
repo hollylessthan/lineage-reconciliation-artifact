@@ -1,0 +1,18 @@
+{
+  "id": "dh-c0-message",
+  "package": "acryl-datahub",
+  "version": "1.7.0.19",
+  "relative_path": "datahub/ingestion/source/dbt/dbt_common.py",
+  "fault_class": "valid_control",
+  "before": "                    \"Error parsing SQL to generate column lineage\",",
+  "after": "                    \"Error parsing SQL to generate column lineage (control)\",",
+  "rationale": "Behavior-preserving edit to a warning message; must not change any verdict.",
+  "paths": [
+    "dh-dbt",
+    "dh-view"
+  ],
+  "expected_channel": "none",
+  "origin": "negative control",
+  "pristine_sha256": "6db07e4892377a1f5c4ec3e176a23aa13b2ad34353d2176974afc9dc66d9dc0c",
+  "mutated_sha256": "6f32b599c80e776d1b50bf9e6ad724bd27f10e9feb27cdad5071c9637e6220ee"
+}

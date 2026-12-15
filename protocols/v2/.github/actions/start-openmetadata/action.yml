@@ -1,0 +1,29 @@
+name: Start disposable OpenMetadata
+description: Start the OpenMetadata server from an official quickstart compose file plus the CI override.
+inputs:
+  compose-file:
+    description: compose.openmetadata.yml (2.0.7), compose.openmetadata-1.13.6.yml or compose.openmetadata-2.1.1.yml
+    default: compose.openmetadata.yml
+  image-lock:
+    default: ''
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      env:
+        COMPOSE_FILE_IN: ${{ inputs.compose-file }}
+        IMAGE_LOCK: ${{ inputs.image-lock }}
+      run: |
+        mkdir -p results
+        sudo sysctl -w vm.max_map_count=262144
+        DC=(docker compose -f "$COMPOSE_FILE_IN" -f compose.openmetadata-pilot.yml)
+        if [ -n "$IMAGE_LOCK" ]; then
+          python scripts/protocol_v2_environment.py render-override "$IMAGE_LOCK" results/compose.pinned.json -- "${DC[@]:2}"
+          DC+=(-f results/compose.pinned.json)
+        fi
+        "${DC[@]}" up -d --wait --wait-timeout 600 openmetadata-server
+        curl --fail --retry 10 --retry-delay 3 http://127.0.0.1:8585/api/v1/system/version > results/server-version.json
+        "${DC[@]}" images --format json > results/images.json
+        if [ -n "$IMAGE_LOCK" ]; then
+          python scripts/protocol_v2_environment.py assert-running "$IMAGE_LOCK" results/running-images.json
+        fi

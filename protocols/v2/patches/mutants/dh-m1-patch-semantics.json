@@ -1,0 +1,18 @@
+{
+  "id": "dh-m1-patch-semantics",
+  "package": "acryl-datahub",
+  "version": "1.7.0.19",
+  "relative_path": "datahub/ingestion/workunit_processors/auto_incremental_lineage.py",
+  "fault_class": "retain_withdrawn",
+  "before": "        return bool(getattr(ctx.source_config, \"incremental_lineage\", False))",
+  "after": "        return True  # MUTANT dh-m1: lineage always emitted as additive patches",
+  "rationale": "Replace-configured paths emit lineage as patches, so a nonempty replacement keeps withdrawn upstreams. Single-step lineage is unchanged.",
+  "paths": [
+    "dh-view"
+  ],
+  "expected_channel": "relations (MR1a, MR1c) on dh-view",
+  "origin": "novel seeded fault",
+  "pristine_sha256": "f0eb1c0b971821a46e7dec3b437e80e114dcea8cd533031a3b48c8b8e8a40961",
+  "mutated_sha256": "5c3f017cdd4c454160926bca6f62adab228c6bbf6bafd03d43d49447d128a516",
+  "scope_note": "Smoke run 48182932666 showed no observable change on dh-dbt (the dbt source does not route lineage through this processor), so the mutant is equivalent there and dh-dbt is excluded before freeze."
+}
