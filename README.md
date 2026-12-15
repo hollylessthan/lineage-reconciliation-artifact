@@ -6,12 +6,12 @@ This repository provides preserved experimental observations, scripts to reprodu
 
 ## Cite this artifact
 
-**Release:** [v1.0.1](https://github.com/hollylessthan/lineage-reconciliation-artifact/releases/tag/v1.0.1)  
-**Archived DOI:** [10.5281/zenodo.23964886](https://doi.org/10.5281/zenodo.23964886)
+**Release:** [v2.0.0](https://github.com/hollylessthan/lineage-reconciliation-artifact/releases/tag/v2.0.0)  
+**Archived DOI:** [10.5281/zenodo.25219480](https://doi.org/10.5281/zenodo.25219480)
 
-Lo, F. (2026). *Lineage Reconciliation Research Artifact* (v1.0.1) [Software and research artifact]. Zenodo. https://doi.org/10.5281/zenodo.23964886
+Lo, F. (2026). *Lineage Reconciliation Research Artifact* (v2.0.0) [Software and research artifact]. Zenodo. https://doi.org/10.5281/zenodo.25219480
 
-The DOI identifies only the archived v1.0.1 release, not the extended protocol-v2 evidence. For machine-readable citation details, see [`CITATION.cff`](CITATION.cff).
+The archived release includes both the initial and extended evaluations. For machine-readable citation details, see [`CITATION.cff`](CITATION.cff).
 
 ## Reproduce the revised study
 
